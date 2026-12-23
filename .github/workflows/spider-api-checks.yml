@@ -35,7 +35,7 @@ jobs:
           node --check server.js
           node --check audio-library.js
           node --check youtube.js
-          grep -Eq '^COPY server.js youtube.js audio-library.js \\./$' Dockerfile
+          grep -Fqx 'COPY server.js youtube.js audio-library.js ./' Dockerfile
 
       - name: Verify health and API authentication
         env:
