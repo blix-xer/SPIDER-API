@@ -6,6 +6,7 @@ const path = require("path");
 const crypto = require("crypto");
 const { spawn } = require("child_process");
 const youtubeVideo = require("./youtube");
+const audioLibrary = require("./audio-library");
 
 const app = express();
 
@@ -712,6 +713,9 @@ app.post("/api/media/mp3", authenticate, upload.single("media"), async (req, res
 
 // YouTube video endpoint (authorized videos only)
 app.get("/api/youtube/video", authenticate, youtubeVideo);
+
+// Private audio library (Supabase Storage + metadata)
+app.use("/api/audio", authenticate, audioLibrary);
 
 // Handle upload and server errors
 app.use((err, req, res, next) => {

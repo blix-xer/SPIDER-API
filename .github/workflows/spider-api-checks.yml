@@ -1,0 +1,63 @@
+name: SPIDER-API checks
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+      - feature/private-audio-library
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Check JavaScript syntax
+        run: |
+          node --check server.js
+          node --check audio-library.js
+          node --check youtube.js
+
+      - name: Verify health and API authentication
+        env:
+          API_KEY: ci-test-key
+        run: |
+          set -eu
+          node server.js > /tmp/spider-api.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3000/api/health > /tmp/health.json; then
+              break
+            fi
+            sleep 1
+          done
+
+          grep -q '"status":true' /tmp/health.json
+
+          unauth_status=$(curl -sS -o /tmp/unauthorized.json -w '%{http_code}' 'http://127.0.0.1:3000/api/audio/search?q=test')
+          test "$unauth_status" = "401"
+
+          configured_status=$(curl -sS -H 'x-api-key: ci-test-key' -o /tmp/config.json -w '%{http_code}' 'http://127.0.0.1:3000/api/audio/search?q=test')
+          test "$configured_status" = "503"
+          grep -q 'not configured' /tmp/config.json
+
+          echo "Health, API-key protection, and missing-Supabase configuration checks passed."
