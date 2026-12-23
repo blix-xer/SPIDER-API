@@ -13,7 +13,7 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci --omit=dev
 
-COPY server.js youtube.js ./
+COPY server.js youtube.js audio-library.js ./
 COPY assets ./assets
 
 RUN mkdir -p uploads outputs \
