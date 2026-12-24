@@ -12,7 +12,7 @@ const app = express();
 
 const PORT = process.env.PORT || 3000;
 const API_KEY = process.env.API_KEY;
-const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || "https://spider-api-0ytw.onrender.com").replace(/\\/+$/, "");
+const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || "https://spider-api-0ytw.onrender.com").replace(/\/+$/, "");
 const MAX_FILE_SIZE = 50 * 1024 * 1024;
 const MAX_IMAGE_DIMENSION = 8192;
 
@@ -78,7 +78,7 @@ const urlUpload = multer({
         destination: (req, file, cb) => cb(null, urlUploadDir),
         filename: (req, file, cb) => {
             const ext = path.extname(file.originalname).toLowerCase();
-            const safeExt = /^\\.[a-z0-9]{1,8}$/.test(ext) ? ext : ".bin";
+            const safeExt = /^\.[a-z0-9]{1,8}$/.test(ext) ? ext : ".bin";
             cb(null, "Blix-Xer-" + crypto.randomUUID() + safeExt);
         }
     }),
