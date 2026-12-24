@@ -111,7 +111,11 @@ const urlUpload = multer({
             const ext = path.extname(file.originalname).toLowerCase();
             const safeExt = /^\.[a-z0-9]{1,8}$/.test(ext) &&
                 !blockedPublicExtensions.has(ext) ? ext : ".bin";
-            cb(null, "Blix-Xer-" + crypto.randomUUID() + safeExt);
+            let id;
+            do {
+                id = crypto.randomBytes(6).toString("hex");
+            } while (fs.existsSync(path.join(urlUploadDir, id + safeExt)));
+            cb(null, id + safeExt);
         }
     }),
     limits: { fileSize: MAX_FILE_SIZE, files: 1 },
@@ -285,7 +289,26 @@ app.get("/api/health", (req, res) => {
     });
 });
 
-// Serve only files explicitly uploaded through the public URL endpoint.
+// Serve short .mp4-suffixed aliases while preserving each file's real content type.
+app.get("/uploads/:id.mp4", async (req, res, next) => {
+    const id = String(req.params.id || "");
+    if (!/^[a-f0-9]{12}$/.test(id)) return next();
+
+    try {
+        const files = await fs.promises.readdir(urlUploadDir);
+        const filename = files.find(name => name.startsWith(id + "."));
+        if (!filename) return res.status(404).json({ status: false, error: "File not found." });
+
+        const filePath = path.join(urlUploadDir, filename);
+        res.type(path.extname(filename));
+        res.setHeader("Content-Disposition", "inline");
+        return res.sendFile(filePath);
+    } catch (error) {
+        return next(error);
+    }
+});
+
+// Keep direct access to older upload URLs working.
 app.use("/uploads", express.static(urlUploadDir, {
     dotfiles: "deny",
     index: false,
@@ -299,7 +322,8 @@ app.post("/api/url/upload", authenticate, urlUpload.single("media"), (req, res) 
         return res.status(400).json({ status: false, error: "No media file uploaded." });
     }
 
-    const url = PUBLIC_BASE_URL + "/uploads/" + encodeURIComponent(req.file.filename);
+    const id = path.basename(req.file.filename, path.extname(req.file.filename));
+    const url = PUBLIC_BASE_URL + "/uploads/" + id + ".mp4";
     return res.status(201).json({
         status: true,
         message: "File uploaded successfully in its original format.",
