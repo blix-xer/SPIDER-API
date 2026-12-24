@@ -290,7 +290,7 @@ app.get("/api/health", (req, res) => {
 });
 
 // Serve short .mp4-suffixed aliases while preserving each file's real content type.
-app.get("/uploads/:id.mp4", async (req, res, next) => {
+app.get(["/:id.mp4", "/uploads/:id.mp4"], async (req, res, next) => {
     const id = String(req.params.id || "");
     if (!/^[a-f0-9]{12}$/.test(id)) return next();
 
@@ -323,7 +323,7 @@ app.post("/api/url/upload", authenticate, urlUpload.single("media"), (req, res) 
     }
 
     const id = path.basename(req.file.filename, path.extname(req.file.filename));
-    const url = PUBLIC_BASE_URL + "/uploads/" + id + ".mp4";
+    const url = PUBLIC_BASE_URL + "/" + id + ".mp4";
     return res.status(201).json({
         status: true,
         message: "File uploaded successfully in its original format.",
