@@ -12,13 +12,15 @@ const app = express();
 
 const PORT = process.env.PORT || 3000;
 const API_KEY = process.env.API_KEY;
+const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || "https://spider-api-0ytw.onrender.com").replace(/\\/+$/, "");
 const MAX_FILE_SIZE = 50 * 1024 * 1024;
 const MAX_IMAGE_DIMENSION = 8192;
 
 const uploadDir = path.join(__dirname, "uploads");
+const urlUploadDir = path.join(__dirname, "url-uploads");
 const outputDir = path.join(__dirname, "outputs");
 
-for (const dir of [uploadDir, outputDir]) {
+for (const dir of [uploadDir, urlUploadDir, outputDir]) {
     fs.mkdirSync(dir, { recursive: true });
 }
 
@@ -66,6 +68,25 @@ const upload = multer({
             return cb(new Error("Unsupported media file type."));
         }
 
+        cb(null, true);
+    }
+});
+
+// Persistent public-link uploads use a separate directory so temporary API uploads stay private.
+const urlUpload = multer({
+    storage: multer.diskStorage({
+        destination: (req, file, cb) => cb(null, urlUploadDir),
+        filename: (req, file, cb) => {
+            const ext = path.extname(file.originalname).toLowerCase();
+            const safeExt = /^\\.[a-z0-9]{1,8}$/.test(ext) ? ext : ".bin";
+            cb(null, "Blix-Xer-" + crypto.randomUUID() + safeExt);
+        }
+    }),
+    limits: { fileSize: MAX_FILE_SIZE, files: 1 },
+    fileFilter: (req, file, cb) => {
+        if (!allowedTypes.includes(file.mimetype)) {
+            return cb(new Error("Unsupported media file type."));
+        }
         cb(null, true);
     }
 });
@@ -229,6 +250,29 @@ app.get("/api/health", (req, res) => {
         status: true,
         message: "SPIDER-API Media, Image and Video Engine is running.",
         version: "1.5.0"
+    });
+});
+
+// Serve only files explicitly uploaded through the public URL endpoint.
+app.use("/uploads", express.static(urlUploadDir, {
+    dotfiles: "deny",
+    index: false,
+    maxAge: "7d",
+    immutable: true
+}));
+
+// Create a branded, shareable URL for an uploaded media file.
+app.post("/api/url/upload", authenticate, urlUpload.single("media"), (req, res) => {
+    if (!req.file) {
+        return res.status(400).json({ status: false, error: "No media file uploaded." });
+    }
+
+    const url = PUBLIC_BASE_URL + "/uploads/" + encodeURIComponent(req.file.filename);
+    return res.status(201).json({
+        status: true,
+        message: "Media uploaded successfully.",
+        filename: req.file.filename,
+        url
     });
 });
 
