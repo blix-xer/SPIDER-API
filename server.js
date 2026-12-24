@@ -72,20 +72,52 @@ const upload = multer({
     }
 });
 
-// Persistent public-link uploads use a separate directory so temporary API uploads stay private.
+// Public URL uploads preserve original audio, video, image and document formats.
+const safePublicDocumentTypes = new Set([
+    "application/pdf", "application/rtf", "application/msword",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.ms-excel",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.ms-powerpoint",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/vnd.oasis.opendocument.text",
+    "application/vnd.oasis.opendocument.spreadsheet",
+    "application/vnd.oasis.opendocument.presentation",
+    "application/epub+zip", "application/zip", "application/x-7z-compressed",
+    "application/x-rar-compressed", "application/gzip", "application/x-tar",
+    "application/json", "application/octet-stream",
+    "text/plain", "text/csv", "text/rtf", "text/markdown",
+    "text/tab-separated-values"
+]);
+
+const blockedPublicExtensions = new Set([
+    ".html", ".htm", ".xhtml", ".shtml", ".svg", ".xml",
+    ".js", ".mjs", ".cjs", ".css", ".php", ".asp", ".aspx"
+]);
+
+function isAllowedPublicUpload(file) {
+    const mime = String(file.mimetype || "").toLowerCase();
+    const ext = path.extname(file.originalname || "").toLowerCase();
+    if (blockedPublicExtensions.has(ext)) return false;
+    if (mime.startsWith("audio/") || mime.startsWith("video/")) return true;
+    if (mime.startsWith("image/")) return mime !== "image/svg+xml";
+    return safePublicDocumentTypes.has(mime);
+}
+
 const urlUpload = multer({
     storage: multer.diskStorage({
         destination: (req, file, cb) => cb(null, urlUploadDir),
         filename: (req, file, cb) => {
             const ext = path.extname(file.originalname).toLowerCase();
-            const safeExt = /^\.[a-z0-9]{1,8}$/.test(ext) ? ext : ".bin";
+            const safeExt = /^\.[a-z0-9]{1,8}$/.test(ext) &&
+                !blockedPublicExtensions.has(ext) ? ext : ".bin";
             cb(null, "Blix-Xer-" + crypto.randomUUID() + safeExt);
         }
     }),
     limits: { fileSize: MAX_FILE_SIZE, files: 1 },
     fileFilter: (req, file, cb) => {
-        if (!allowedTypes.includes(file.mimetype)) {
-            return cb(new Error("Unsupported media file type."));
+        if (!isAllowedPublicUpload(file)) {
+            return cb(new Error("Unsupported file type. Upload audio, video, image or a supported document."));
         }
         cb(null, true);
     }
@@ -238,7 +270,7 @@ function imageOutputArgs(format, outputPath) {
 app.get("/", (req, res) => {
     res.json({
         name: "SPIDER-API",
-        version: "1.5.0",
+        version: "1.5.1",
         status: "online",
         engine: "FFmpeg"
     });
@@ -249,7 +281,7 @@ app.get("/api/health", (req, res) => {
     res.json({
         status: true,
         message: "SPIDER-API Media, Image and Video Engine is running.",
-        version: "1.5.0"
+        version: "1.5.1"
     });
 });
 
@@ -270,8 +302,10 @@ app.post("/api/url/upload", authenticate, urlUpload.single("media"), (req, res) 
     const url = PUBLIC_BASE_URL + "/uploads/" + encodeURIComponent(req.file.filename);
     return res.status(201).json({
         status: true,
-        message: "Media uploaded successfully.",
+        message: "File uploaded successfully in its original format.",
         filename: req.file.filename,
+        mimeType: req.file.mimetype,
+        size: req.file.size,
         url
     });
 });
@@ -781,7 +815,7 @@ app.listen(PORT, "0.0.0.0", () => {
     console.log("--------------------------------");
     console.log("       SPIDER-API ONLINE");
     console.log("--------------------------------");
-    console.log("Version: 1.5.0");
+    console.log("Version: 1.5.1");
     console.log("Engine: FFmpeg");
     console.log("Port:", PORT);
     console.log("Address: http://127.0.0.1:" + PORT);
