@@ -105,19 +105,7 @@ function isAllowedPublicUpload(file) {
 }
 
 const urlUpload = multer({
-    storage: multer.diskStorage({
-        destination: (req, file, cb) => cb(null, urlUploadDir),
-        filename: (req, file, cb) => {
-            const ext = path.extname(file.originalname).toLowerCase();
-            const safeExt = /^\.[a-z0-9]{1,8}$/.test(ext) &&
-                !blockedPublicExtensions.has(ext) ? ext : ".bin";
-            let id;
-            do {
-                id = crypto.randomBytes(6).toString("hex");
-            } while (fs.existsSync(path.join(urlUploadDir, id + safeExt)));
-            cb(null, id + safeExt);
-        }
-    }),
+    storage: multer.memoryStorage(),
     limits: { fileSize: MAX_FILE_SIZE, files: 1 },
     fileFilter: (req, file, cb) => {
         if (!isAllowedPublicUpload(file)) {
@@ -126,6 +114,18 @@ const urlUpload = multer({
         cb(null, true);
     }
 });
+
+const URL_UPLOAD_BUCKET = "spider-url-files";
+
+function getSupabaseStorageConfig() {
+    const base = String(process.env.SUPABASE_URL || "").replace(/\/+$/, "");
+    const key = process.env.SUPABASE_SECRET_KEY;
+    return base && key ? { base, key } : null;
+}
+
+function storageHeaders(key, extra = {}) {
+    return { Authorization: "Bearer " + key, apikey: key, ...extra };
+}
 
 // API key protection
 function authenticate(req, res, next) {
@@ -289,20 +289,46 @@ app.get("/api/health", (req, res) => {
     });
 });
 
-// Serve short .mp4-suffixed aliases while preserving each file's real content type.
+// Serve persistent Supabase-backed aliases while preserving each file's original content type.
 app.get(["/:id.mp4", "/uploads/:id.mp4"], async (req, res, next) => {
     const id = String(req.params.id || "");
     if (!/^[a-f0-9]{12}$/.test(id)) return next();
 
+    const cfg = getSupabaseStorageConfig();
+    if (cfg) {
+        try {
+            const objectUrl = cfg.base + "/storage/v1/object/" +
+                URL_UPLOAD_BUCKET + "/" + id + ".mp4";
+            const stored = await fetch(objectUrl, {
+                headers: storageHeaders(cfg.key)
+            });
+
+            if (stored.ok) {
+                const data = Buffer.from(await stored.arrayBuffer());
+                res.setHeader("Content-Type", stored.headers.get("content-type") || "application/octet-stream");
+                res.setHeader("Content-Length", data.length);
+                res.setHeader("Content-Disposition", "inline");
+                res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+                return res.send(data);
+            }
+
+            if (stored.status !== 404) {
+                throw new Error("Supabase Storage returned HTTP " + stored.status);
+            }
+        } catch (error) {
+            console.error("[SPIDER-API] Persistent URL retrieval failed:", error.message);
+            return res.status(502).json({ status: false, error: "Unable to retrieve stored file." });
+        }
+    }
+
+    // Keep older local-disk aliases working where those files still exist.
     try {
         const files = await fs.promises.readdir(urlUploadDir);
         const filename = files.find(name => name.startsWith(id + "."));
         if (!filename) return res.status(404).json({ status: false, error: "File not found." });
-
-        const filePath = path.join(urlUploadDir, filename);
         res.type(path.extname(filename));
         res.setHeader("Content-Disposition", "inline");
-        return res.sendFile(filePath);
+        return res.sendFile(path.join(urlUploadDir, filename));
     } catch (error) {
         return next(error);
     }
@@ -316,22 +342,55 @@ app.use("/uploads", express.static(urlUploadDir, {
     immutable: true
 }));
 
-// Create a branded, shareable URL for an uploaded media file.
-app.post("/api/url/upload", authenticate, urlUpload.single("media"), (req, res) => {
+// Create a permanent, shareable URL for an uploaded media file.
+app.post("/api/url/upload", authenticate, urlUpload.single("media"), async (req, res) => {
     if (!req.file) {
         return res.status(400).json({ status: false, error: "No media file uploaded." });
     }
 
-    const id = path.basename(req.file.filename, path.extname(req.file.filename));
-    const url = PUBLIC_BASE_URL + "/" + id + ".mp4";
-    return res.status(201).json({
-        status: true,
-        message: "File uploaded successfully in its original format.",
-        filename: req.file.filename,
-        mimeType: req.file.mimetype,
-        size: req.file.size,
-        url
-    });
+    const cfg = getSupabaseStorageConfig();
+    if (!cfg) {
+        return res.status(503).json({ status: false, error: "Persistent file storage is not configured." });
+    }
+
+    const id = crypto.randomBytes(6).toString("hex");
+    const objectPath = id + ".mp4";
+    const objectUrl = cfg.base + "/storage/v1/object/" +
+        URL_UPLOAD_BUCKET + "/" + objectPath;
+
+    try {
+        const uploaded = await fetch(objectUrl, {
+            method: "POST",
+            headers: storageHeaders(cfg.key, {
+                "Content-Type": req.file.mimetype,
+                "Cache-Control": "31536000",
+                "x-upsert": "false"
+            }),
+            body: req.file.buffer
+        });
+
+        if (!uploaded.ok) {
+            const detail = (await uploaded.text()).slice(0, 500);
+            throw new Error("Supabase Storage upload returned HTTP " + uploaded.status + ": " + detail);
+        }
+
+        const originalExt = path.extname(req.file.originalname || "").toLowerCase();
+        const safeExt = /^\.[a-z0-9]{1,8}$/.test(originalExt) &&
+            !blockedPublicExtensions.has(originalExt) ? originalExt : ".bin";
+        const url = PUBLIC_BASE_URL + "/" + id + ".mp4";
+
+        return res.status(201).json({
+            status: true,
+            message: "File uploaded successfully in its original format.",
+            filename: id + safeExt,
+            mimeType: req.file.mimetype,
+            size: req.file.size,
+            url
+        });
+    } catch (error) {
+        console.error("[SPIDER-API] Persistent URL upload failed:", error.message);
+        return res.status(502).json({ status: false, error: "Persistent file upload failed." });
+    }
 });
 
 // Read information from an uploaded media file
