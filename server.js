@@ -9,6 +9,7 @@ const youtubeVideo = require("./youtube");
 const audioLibrary = require("./audio-library");
 
 const app = express();
+app.set("trust proxy", 1);
 
 const PORT = process.env.PORT || 3000;
 const API_KEY = process.env.API_KEY;
@@ -140,6 +141,79 @@ function authenticate(req, res, next) {
 
     next();
 }
+
+function createPublicRateLimiter({ limit, windowMs, maxConcurrent }) {
+    const windows = new Map();
+    let active = 0;
+
+    return (req, res, next) => {
+        const now = Date.now();
+        const ip = String(req.ip || req.socket?.remoteAddress || "unknown");
+        let window = windows.get(ip);
+
+        if (!window || now - window.startedAt >= windowMs) {
+            window = { startedAt: now, count: 0 };
+            windows.set(ip, window);
+        }
+
+        if (window.count >= limit) {
+            const retrySeconds = Math.max(
+                1,
+                Math.ceil((windowMs - (now - window.startedAt)) / 1000)
+            );
+            res.setHeader("Retry-After", String(retrySeconds));
+            return res.status(429).json({
+                status: false,
+                error: "Shared API rate limit reached. Please try again later."
+            });
+        }
+
+        if (active >= maxConcurrent) {
+            res.setHeader("Retry-After", "30");
+            return res.status(503).json({
+                status: false,
+                error: "Shared API is busy. Please retry shortly."
+            });
+        }
+
+        window.count += 1;
+        active += 1;
+
+        let released = false;
+        const release = () => {
+            if (released) return;
+            released = true;
+            active = Math.max(0, active - 1);
+        };
+
+        res.once("finish", release);
+        res.once("close", release);
+
+        if (windows.size > 5000) {
+            for (const [key, value] of windows) {
+                if (now - value.startedAt >= windowMs) windows.delete(key);
+            }
+        }
+
+        next();
+    };
+}
+
+const publicYoutubeLimit = createPublicRateLimiter({
+    limit: 6,
+    windowMs: 10 * 60 * 1000,
+    maxConcurrent: 2
+});
+const publicUrlUploadLimit = createPublicRateLimiter({
+    limit: 8,
+    windowMs: 60 * 60 * 1000,
+    maxConcurrent: 2
+});
+const publicGitHubLimit = createPublicRateLimiter({
+    limit: 90,
+    windowMs: 60 * 1000,
+    maxConcurrent: 8
+});
 
 // Remove temporary files
 async function removeFile(filePath) {
@@ -343,7 +417,18 @@ app.use("/uploads", express.static(urlUploadDir, {
 }));
 
 // Create a permanent, shareable URL for an uploaded media file.
-app.post("/api/url/upload", authenticate, urlUpload.single("media"), async (req, res) => {
+const urlUploadAccess = (req, res, next) => {
+    if (req.path === "/api/url/upload") {
+        return authenticate(req, res, next);
+    }
+    return publicUrlUploadLimit(req, res, next);
+};
+
+app.post(
+    ["/api/url/upload", "/api/public/url/upload"],
+    urlUploadAccess,
+    urlUpload.single("media"),
+    async (req, res) => {
     if (!req.file) {
         return res.status(400).json({ status: false, error: "No media file uploaded." });
     }
@@ -874,9 +959,116 @@ app.post("/api/media/mp3", authenticate, upload.single("media"), async (req, res
 
 // YouTube video endpoint (authorized videos only)
 app.get("/api/youtube/video", authenticate, youtubeVideo);
+app.get("/api/public/youtube/video", publicYoutubeLimit, youtubeVideo);
 
 // Private audio library (Supabase Storage + metadata)
 app.use("/api/audio", authenticate, audioLibrary);
+
+
+const githubCompareCache = new Map();
+
+// Public, cached GitHub comparison for forked SPIDER-MD deployments.
+// The optional token belongs only on this central API service, never in bot forks.
+app.get("/api/public/github/compare", publicGitHubLimit, async (req, res) => {
+    const repo = String(req.query.repo || "").trim();
+    const base = String(req.query.base || "").trim();
+    const head = String(req.query.head || "main").trim();
+
+    if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
+        return res.status(400).json({ status: false, error: "Invalid repository name." });
+    }
+    if (!/^[a-fA-F0-9]{7,40}$/.test(base)) {
+        return res.status(400).json({ status: false, error: "Invalid base commit SHA." });
+    }
+    if (
+        !/^[A-Za-z0-9._/-]{1,100}$/.test(head) ||
+        head.startsWith("/") ||
+        head.endsWith("/") ||
+        head.includes("..")
+    ) {
+        return res.status(400).json({ status: false, error: "Invalid branch name." });
+    }
+
+    const cacheKey = `${repo}:${base}:${head}`;
+    const cached = githubCompareCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+        res.setHeader("Cache-Control", "public, max-age=30");
+        return res.json(cached.result);
+    }
+
+    try {
+        const headers = {
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "SPIDER-API-GitHub-Proxy"
+        };
+        const token = String(process.env.GITHUB_TOKEN || "").trim();
+        if (token) headers.Authorization = `Bearer ${token}`;
+
+        const compareUrl =
+            `https://api.github.com/repos/${repo}/compare/${base}...${encodeURIComponent(head)}`;
+        const response = await fetch(compareUrl, {
+            headers,
+            signal: AbortSignal.timeout(15000)
+        });
+        const comparison = await response.json().catch(() => ({}));
+
+        if (!response.ok) {
+            if (response.status === 403 || response.status === 429) {
+                return res.status(503).json({
+                    status: false,
+                    error: token
+                        ? "GitHub temporarily rate-limited the shared updater."
+                        : "GitHub rate limit reached. The SPIDER-API maintainer can add one central GITHUB_TOKEN to this service."
+                });
+            }
+            return res.status(response.status === 404 ? 404 : 502).json({
+                status: false,
+                error: comparison?.message || "GitHub comparison failed."
+            });
+        }
+
+        const result = {
+            status: true,
+            latestCommit: String(comparison?.head_commit?.sha || ""),
+            aheadBy: Number(comparison?.ahead_by || 0),
+            commits: Array.isArray(comparison?.commits)
+                ? comparison.commits.slice(0, 35)
+                : []
+        };
+
+        if (!result.latestCommit) {
+            return res.status(502).json({
+                status: false,
+                error: "GitHub did not return the branch head commit."
+            });
+        }
+
+        githubCompareCache.set(cacheKey, {
+            result,
+            expiresAt: Date.now() + 60_000
+        });
+
+        if (githubCompareCache.size > 1000) {
+            const now = Date.now();
+            for (const [key, value] of githubCompareCache) {
+                if (value.expiresAt <= now) githubCompareCache.delete(key);
+            }
+            while (githubCompareCache.size > 1000) {
+                githubCompareCache.delete(githubCompareCache.keys().next().value);
+            }
+        }
+
+        res.setHeader("Cache-Control", "public, max-age=30");
+        return res.json(result);
+    } catch (error) {
+        console.error("[SPIDER-API] GitHub comparison failed:", error.message);
+        return res.status(502).json({
+            status: false,
+            error: "Unable to reach GitHub right now."
+        });
+    }
+});
 
 // Handle upload and server errors
 app.use((err, req, res, next) => {
