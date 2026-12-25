@@ -1028,9 +1028,33 @@ app.get("/api/public/github/compare", publicGitHubLimit, async (req, res) => {
             });
         }
 
+        // The GitHub compare response does not guarantee a head_commit field.
+        // Resolve the requested branch/ref explicitly so update checks work even
+        // when there are zero commits ahead of the deployed revision.
+        const headResponse = await fetch(
+            `https://api.github.com/repos/${repo}/commits/${encodeURIComponent(head)}`,
+            {
+                headers,
+                signal: AbortSignal.timeout(15000)
+            }
+        );
+        const headCommit = await headResponse.json().catch(() => ({}));
+        const latestCommit = String(
+            headCommit?.sha ||
+            comparison?.commits?.[comparison.commits.length - 1]?.sha ||
+            ""
+        );
+
+        if (!headResponse.ok && !latestCommit) {
+            return res.status(headResponse.status === 403 || headResponse.status === 429 ? 503 : 502).json({
+                status: false,
+                error: headCommit?.message || "GitHub could not resolve the requested branch head."
+            });
+        }
+
         const result = {
             status: true,
-            latestCommit: String(comparison?.head_commit?.sha || ""),
+            latestCommit,
             aheadBy: Number(comparison?.ahead_by || 0),
             commits: Array.isArray(comparison?.commits)
                 ? comparison.commits.slice(0, 35)
