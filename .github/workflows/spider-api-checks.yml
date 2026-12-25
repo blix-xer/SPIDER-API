@@ -55,6 +55,20 @@ jobs:
 
           grep -q '"status":true' /tmp/health.json
 
+          public_youtube_status=$(curl -sS -o /tmp/public-youtube.json -w '%{http_code}' 'http://127.0.0.1:3000/api/public/youtube/video?url=https://example.com/video') 
+          test "$public_youtube_status" = "400"
+
+          public_github_status=$(curl -sS -o /tmp/public-github.json -w '%{http_code}' 'http://127.0.0.1:3000/api/public/github/compare?repo=invalid&base=bad&head=main')
+          test "$public_github_status" = "400"
+
+          printf 'not-a-real-image' > /tmp/public-upload.png
+          public_upload_status=$(curl -sS -F 'media=@/tmp/public-upload.png;type=image/png' -o /tmp/public-upload.json -w '%{http_code}' 'http://127.0.0.1:3000/api/public/url/upload')
+          test "$public_upload_status" = "503"
+          grep -q 'Persistent file storage is not configured' /tmp/public-upload.json
+
+          legacy_upload_status=$(curl -sS -F 'media=@/tmp/public-upload.png;type=image/png' -o /tmp/legacy-upload.json -w '%{http_code}' 'http://127.0.0.1:3000/api/url/upload')
+          test "$legacy_upload_status" = "401"
+
           unauth_status=$(curl -sS -o /tmp/unauthorized.json -w '%{http_code}' 'http://127.0.0.1:3000/api/audio/search?q=test')
           test "$unauth_status" = "401"
 
@@ -62,4 +76,4 @@ jobs:
           test "$configured_status" = "503"
           grep -q 'not configured' /tmp/config.json
 
-          echo "Health, API-key protection, and missing-Supabase configuration checks passed."
+          echo "Health, protected legacy routes, rate-limited public routes, and missing-Supabase configuration checks passed."
