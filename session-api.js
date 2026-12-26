@@ -230,22 +230,35 @@ function registerSessionRoutes(app) {
                     }
                 }
             }
-            for (const item of deletes) {
-                const query = new URLSearchParams({
-                    session_id: "eq." + session.id,
-                    key_type: "eq." + item.type,
-                    key_id: "eq." + item.id
-                });
-                await supabase("whatsapp_session_keys?" + query.toString(), { method: "DELETE" });
+            const encryptedUpserts = upserts.map(row => ({
+                key_type: row.key_type,
+                key_id: row.key_id,
+                encrypted_value: row.encrypted_value,
+                updated_at: row.updated_at
+            }));
+            const synced = await supabase("rpc/sync_whatsapp_session_keys", {
+                method: "POST",
+                body: {
+                    p_session_id: session.id,
+                    p_upserts: encryptedUpserts,
+                    p_deletes: deletes.map(item => ({
+                        key_type: item.type,
+                        key_id: item.id
+                    }))
+                }
+            });
+            if (
+                !synced ||
+                Number(synced.saved) !== encryptedUpserts.length ||
+                Number(synced.deleted) !== deletes.length
+            ) {
+                throw new Error("Atomic session-key synchronization returned an unexpected result.");
             }
-            if (upserts.length) {
-                await supabase("whatsapp_session_keys?on_conflict=session_id,key_type,key_id", {
-                    method: "POST",
-                    body: upserts,
-                    headers: { Prefer: "resolution=merge-duplicates,return=minimal" }
-                });
-            }
-            return res.json({ status: true, saved: upserts.length, deleted: deletes.length });
+            return res.json({
+                status: true,
+                saved: encryptedUpserts.length,
+                deleted: deletes.length
+            });
         } catch (error) {
             console.error("[SPIDER-API] Session key save failed:", error.message);
             return res.status(502).json({ status: false, error: "Could not synchronize session keys." });
