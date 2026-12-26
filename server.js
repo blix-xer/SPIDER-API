@@ -7,7 +7,7 @@ const crypto = require("crypto");
 const { spawn } = require("child_process");
 const youtubeVideo = require("./youtube");
 const audioLibrary = require("./audio-library");
-const { registerSessionRoutes } = require("./session-api");
+const { registerSessionRoutes, isSessionApiConfigured } = require("./session-api");
 
 const app = express();
 app.set("trust proxy", 1);
@@ -362,7 +362,8 @@ app.get("/api/health", (req, res) => {
     res.json({
         status: true,
         message: "SPIDER-API Media, Image and Video Engine is running.",
-        version: "1.5.1"
+        version: "1.5.1",
+        sessionRestoreConfigured: isSessionApiConfigured()
     });
 });
 
