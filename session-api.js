@@ -81,7 +81,7 @@ async function supabase(resource, options = {}) {
 }
 
 async function authorizeSession(req) {
-    const token = String(req.get("authorization") || "").replace(/^Bearer\\s+/i, "").trim();
+    const token = String(req.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
     if (!/^Blix-xer:[a-fA-F0-9]{10}$/.test(token)) return null;
     const query = new URLSearchParams({
         select: "id,session_code,status,session_id_delivered,encrypted_creds",
@@ -215,4 +215,4 @@ function registerSessionRoutes(app) {
     });
 }
 
-module.exports = { registerSessionRoutes, isSessionApiConfigured };
+module.exports = { registerSessionRoutes, isSessionApiConfigured, getBearerToken: value => String(value || "").replace(/^Bearer\s+/i, "").trim() };
