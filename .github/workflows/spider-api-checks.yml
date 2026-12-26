@@ -39,6 +39,9 @@ jobs:
           node --check youtube.js
           grep -Fqx 'COPY server.js youtube.js audio-library.js session-api.js ./' Dockerfile
 
+      - name: Run automated tests
+        run: npm test
+
       - name: Verify health and API authentication
         env:
           API_KEY: ci-test-key
