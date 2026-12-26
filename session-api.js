@@ -2,7 +2,7 @@ const crypto = require("node:crypto");
 
 const SUPABASE_URL = () => String(process.env.SUPABASE_URL || "").replace(/\/+$/, "");
 const SUPABASE_KEY = () => process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || "";
-const SESSION_API_LIMIT = 30;
+const SESSION_API_LIMIT = 120;
 const SESSION_API_WINDOW = 60_000;
 const sessionApiWindows = new Map();
 
