@@ -353,7 +353,8 @@ app.get("/", (req, res) => {
         name: "SPIDER-API",
         version: "1.5.1",
         status: "online",
-        engine: "FFmpeg"
+        engine: "FFmpeg",
+        sessionRestoreConfigured: isSessionApiConfigured()
     });
 });
 
