@@ -34,6 +34,7 @@ jobs:
           set -eu
           node --check server.js
           node --check session-api.js
+          node -e 'const assert=require("node:assert/strict"); const {getBearerToken}=require("./session-api"); assert.equal(getBearerToken("Bearer Blix-xer:0123456789"), "Blix-xer:0123456789"); assert.equal(getBearerToken("blix-xer:0123456789"), "blix-xer:0123456789");'
           node --check audio-library.js
           node --check youtube.js
           grep -Fqx 'COPY server.js youtube.js audio-library.js session-api.js ./' Dockerfile
@@ -55,6 +56,10 @@ jobs:
           done
 
           grep -q '"status":true' /tmp/health.json
+
+          curl -fsS http://127.0.0.1:3000/ > /tmp/root.json
+          grep -q '"sessionRestoreConfigured":false' /tmp/root.json
+          grep -q '"sessionRestoreConfigured":false' /tmp/health.json
 
           public_youtube_status=$(curl -sS -o /tmp/public-youtube.json -w '%{http_code}' 'http://127.0.0.1:3000/api/public/youtube/video?url=https://example.com/video') 
           test "$public_youtube_status" = "400"
