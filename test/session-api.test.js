@@ -42,7 +42,7 @@ test("retries a transient Supabase failure before saving session credentials", a
     global.fetch = async (url, options = {}) => {
         calls.push({ url, method: options.method || "GET" });
 
-        if (String(url).includes("/whatsapp_sessions?")) {
+        if (String(url).includes("/whatsapp_sessions?") && (options.method || "GET") !== "PATCH") {
             return new Response(JSON.stringify([{
                 id: "00000000-0000-4000-8000-000000000001",
                 session_code: "Blix-xer:0123456789",
