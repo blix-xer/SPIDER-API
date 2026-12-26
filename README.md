@@ -8,10 +8,11 @@ Keep these values only on the SPIDER-API Render service:
 
 - `API_KEY` — required by legacy authenticated routes.
 - `SUPABASE_URL` — the existing Supabase project URL.
-- `SUPABASE_SECRET_KEY` — private server-side key used for Storage and the shared audio library.
+- `SUPABASE_SECRET_KEY` — private server-side key used for Storage, the shared audio library, and WhatsApp session storage.
+- `SESSION_ENCRYPTION_KEY` — the same 64-character hexadecimal AES-256-GCM key configured on the pairing service; central-only, used to decrypt and re-encrypt WhatsApp credentials and Signal keys.
 - `GITHUB_TOKEN` — optional, central-only GitHub token used by the update-check proxy to avoid unauthenticated GitHub rate limits.
 
-Never copy these values into SPIDER-MD forks or commit them to GitHub. SPIDER-MD deployers do not need any of these backend credentials.
+Never copy these values into SPIDER-MD forks or commit them to GitHub. SPIDER-MD deployers do not need any of these backend credentials. The `SESSION_ENCRYPTION_KEY` value must exactly match the key on the BLIX-XER pairing service; never expose it to bot forks.
 
 ## Public endpoints for SPIDER-MD forks
 
@@ -21,11 +22,11 @@ These endpoints do not require an API key. They have per-IP rate limits and glob
 - `POST /api/public/url/upload` — upload supported media to the existing Supabase Storage bucket and return a shareable URL. Multipart field: `media`.
 - `GET /api/public/github/compare?repo=owner/repo&base=COMMIT_SHA&head=BRANCH` — return the latest commit and commit list for the owner-only `.update` command. Responses are cached briefly.
 
-The existing authenticated endpoints remain protected by `x-api-key`. Public endpoints are deliberately narrow; do not add general-purpose proxy, arbitrary URL-fetch, or arbitrary file-hosting routes.
+The existing authenticated endpoints remain protected by `x-api-key`. The WhatsApp session endpoints (`POST /api/session/restore`, `/api/session/creds`, and `/api/session/keys`) use the private Session ID as a bearer credential, verify that the matching session is connected and its Session ID was delivered, and apply per-IP rate limits. They return session data only over HTTPS and never expose Supabase credentials or the encryption key to bot deployments. Public endpoints are deliberately narrow; do not add general-purpose proxy, arbitrary URL-fetch, or arbitrary file-hosting routes.
 
 ## Deployment
 
-The existing Render service uses the repository's Dockerfile and automatically deploys from `main`. Keep the service's existing `API_KEY`, `SUPABASE_URL`, and `SUPABASE_SECRET_KEY` settings unchanged. If GitHub update checks reach rate limits, add one maintainer-owned `GITHUB_TOKEN` to this central service's Render Environment; this is not a setting for bot deployers.
+The existing Render service uses the repository's Dockerfile and automatically deploys from `main`. Keep the service's existing `API_KEY`, `SUPABASE_URL`, and `SUPABASE_SECRET_KEY` settings unchanged. Add `SESSION_ENCRYPTION_KEY` using the exact existing value from the pairing service. This is a one-time central administrator setting; do not add it to the SPIDER-MD Render Blueprint or ask bot deployers for it. If GitHub update checks reach rate limits, add one maintainer-owned `GITHUB_TOKEN` to this central service's Render Environment; this is not a setting for bot deployers.
 
 ## Limits
 
