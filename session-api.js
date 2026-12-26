@@ -102,11 +102,17 @@ function isSessionApiConfigured() {
 function registerSessionRoutes(app) {
     app.post("/api/session/restore", sessionRateLimit, async (req, res) => {
         res.set("Cache-Control", "no-store");
+        const startedAt = Date.now();
+        const requestId = crypto.randomUUID().slice(0, 8);
+        console.log("[SPIDER-API] Session restore request received. Request:", requestId);
         try {
+            console.log("[SPIDER-API] Session restore: checking authorization. Request:", requestId);
             const session = await authorizeSession(req);
             if (!session || !session.encrypted_creds) {
+                console.warn("[SPIDER-API] Session restore rejected: no active delivered session. Request:", requestId);
                 return res.status(401).json({ status: false, error: "Session ID is invalid, not connected, or not yet delivered." });
             }
+            console.log("[SPIDER-API] Session restore authorized; decrypting credentials. Request:", requestId);
             const creds = JSON.parse(decrypt(session.encrypted_creds, session.id + ":creds"));
             const rows = [];
             let offset = 0;
@@ -118,8 +124,10 @@ function registerSessionRoutes(app) {
                     limit: "1000",
                     offset: String(offset)
                 });
+                console.log("[SPIDER-API] Session restore: loading key page. Request:", requestId, "offset:", offset);
                 const page = await supabase("whatsapp_session_keys?" + query.toString());
                 if (!Array.isArray(page)) throw new Error("Invalid session-key response.");
+                console.log("[SPIDER-API] Session restore: key page loaded. Request:", requestId, "count:", page.length);
                 for (const row of page) {
                     const value = JSON.parse(decrypt(row.encrypted_value, session.id + ":key:" + row.key_type + ":" + row.key_id));
                     rows.push({ type: row.key_type, id: row.key_id, value });
@@ -128,9 +136,10 @@ function registerSessionRoutes(app) {
                 offset += page.length;
                 if (offset > 100000) throw new Error("Session key limit exceeded.");
             }
+            console.log("[SPIDER-API] Session restore completed. Request:", requestId, "keys:", rows.length, "durationMs:", Date.now() - startedAt);
             return res.json({ status: true, creds, keys: rows });
         } catch (error) {
-            console.error("[SPIDER-API] Session restore failed:", error.message);
+            console.error("[SPIDER-API] Session restore failed. Request:", requestId, "durationMs:", Date.now() - startedAt, "error:", error.message);
             return res.status(502).json({ status: false, error: "Central session restoration failed." });
         }
     });
