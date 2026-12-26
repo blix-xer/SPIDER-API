@@ -144,6 +144,35 @@ function registerSessionRoutes(app) {
         }
     });
 
+    app.post("/api/session/logout", sessionRateLimit, async (req, res) => {
+        res.set("Cache-Control", "no-store");
+        try {
+            // Only a valid, delivered Session ID may report its own WhatsApp logout.
+            const session = await authorizeSession(req);
+            if (!session) return res.status(401).json({ status: false, error: "Session ID is invalid or inactive." });
+
+            const query = new URLSearchParams({
+                id: "eq." + session.id,
+                session_code: "eq." + session.session_code,
+                status: "eq.connected",
+                session_id_delivered: "eq.true"
+            });
+            const updated = await supabase("whatsapp_sessions?" + query.toString(), {
+                method: "PATCH",
+                body: { status: "logged_out", updated_at: new Date().toISOString() },
+                headers: { Prefer: "return=representation" }
+            });
+            if (!Array.isArray(updated) || updated.length !== 1) {
+                return res.status(409).json({ status: false, error: "Session status was not changed." });
+            }
+            console.log("[SPIDER-API] Confirmed WhatsApp logout recorded for a session.");
+            return res.json({ status: true });
+        } catch (error) {
+            console.error("[SPIDER-API] Session logout status update failed:", error.message);
+            return res.status(502).json({ status: false, error: "Could not update the session logout status." });
+        }
+    });
+
     app.post("/api/session/creds", sessionRateLimit, async (req, res) => {
         res.set("Cache-Control", "no-store");
         try {
