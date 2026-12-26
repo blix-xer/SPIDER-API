@@ -95,6 +95,10 @@ async function authorizeSession(req) {
     return rows[0];
 }
 
+function isSessionApiConfigured() {
+    return Boolean(SUPABASE_URL() && SUPABASE_KEY() && /^[a-fA-F0-9]{64}$/.test(process.env.SESSION_ENCRYPTION_KEY || ""));
+}
+
 function registerSessionRoutes(app) {
     app.post("/api/session/restore", sessionRateLimit, async (req, res) => {
         res.set("Cache-Control", "no-store");
@@ -211,4 +215,4 @@ function registerSessionRoutes(app) {
     });
 }
 
-module.exports = { registerSessionRoutes };
+module.exports = { registerSessionRoutes, isSessionApiConfigured };
