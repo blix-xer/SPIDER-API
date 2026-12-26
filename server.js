@@ -7,9 +7,12 @@ const crypto = require("crypto");
 const { spawn } = require("child_process");
 const youtubeVideo = require("./youtube");
 const audioLibrary = require("./audio-library");
+const { registerSessionRoutes } = require("./session-api");
 
 const app = express();
 app.set("trust proxy", 1);
+app.use(express.json({ limit: "2mb" }));
+registerSessionRoutes(app);
 
 const PORT = process.env.PORT || 3000;
 const API_KEY = process.env.API_KEY;
