@@ -52,6 +52,19 @@ function sessionRateLimit(req, res, next) {
     next();
 }
 
+const SUPABASE_RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
+const SUPABASE_MAX_ATTEMPTS = 2;
+
+function retryDelay(response, attempt) {
+    const retryAfter = Number(response?.headers?.get("retry-after"));
+    if (Number.isFinite(retryAfter) && retryAfter > 0) {
+        return Math.min(retryAfter * 1000, 1000);
+    }
+    return Math.min(250 * (2 ** (attempt - 1)), 1000);
+}
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
 async function supabase(resource, options = {}) {
     const base = SUPABASE_URL();
     const key = SUPABASE_KEY();
@@ -63,21 +76,55 @@ async function supabase(resource, options = {}) {
         ...(options.headers || {})
     };
     if (options.body !== undefined) headers["Content-Type"] = "application/json";
-    const response = await fetch(base + "/rest/v1/" + resource, {
-        method: options.method || "GET",
-        headers,
-        body: options.body === undefined ? undefined : JSON.stringify(options.body),
-        signal: AbortSignal.timeout(15000)
-    });
-    if (!response.ok) {
-        const detail = await response.text().catch(() => "");
-        const error = new Error("Session database request failed (" + response.status + ").");
-        error.statusCode = response.status;
-        error.detail = detail.slice(0, 300);
-        throw error;
+
+    for (let attempt = 1; attempt <= SUPABASE_MAX_ATTEMPTS; attempt++) {
+        let response;
+        try {
+            response = await fetch(base + "/rest/v1/" + resource, {
+                method: options.method || "GET",
+                headers,
+                body: options.body === undefined ? undefined : JSON.stringify(options.body),
+                signal: AbortSignal.timeout(15000)
+            });
+        } catch (error) {
+            if (attempt >= SUPABASE_MAX_ATTEMPTS) throw error;
+            console.warn("[SPIDER-API] Temporary Supabase network failure; retrying request:", {
+                resource,
+                attempt,
+                maxAttempts: SUPABASE_MAX_ATTEMPTS
+            });
+            await sleep(retryDelay(null, attempt));
+            continue;
+        }
+
+        if (!response.ok) {
+            const detail = await response.text().catch(() => "");
+            const error = new Error("Session database request failed (" + response.status + ").");
+            error.statusCode = response.status;
+            error.detail = detail.slice(0, 300);
+
+            if (
+                !SUPABASE_RETRYABLE_STATUS.has(response.status) ||
+                attempt >= SUPABASE_MAX_ATTEMPTS
+            ) {
+                throw error;
+            }
+
+            console.warn("[SPIDER-API] Supabase returned a temporary HTTP status; retrying request:", {
+                resource,
+                status: response.status,
+                attempt,
+                maxAttempts: SUPABASE_MAX_ATTEMPTS
+            });
+            await sleep(retryDelay(response, attempt));
+            continue;
+        }
+
+        const responseText = await response.text();
+        return responseText ? JSON.parse(responseText) : null;
     }
-    const text = await response.text();
-    return text ? JSON.parse(text) : null;
+
+    throw new Error("Session database request could not be completed.");
 }
 
 async function authorizeSession(req) {
