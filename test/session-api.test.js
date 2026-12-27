@@ -62,7 +62,10 @@ test("retries a transient Supabase failure before saving session credentials", a
             if (credentialSaveAttempts === 1) {
                 return new Response("temporarily unavailable", { status: 503 });
             }
-            return new Response(null, { status: 204 });
+            return new Response(JSON.stringify([{ id: "00000000-0000-4000-8000-000000000001" }]), {
+                status: 200,
+                headers: { "content-type": "application/json" }
+            });
         }
 
         if (options.method === "PATCH") {
@@ -70,7 +73,10 @@ test("retries a transient Supabase failure before saving session credentials", a
             if (credentialSaveAttempts === 1) {
                 return new Response("temporarily unavailable", { status: 503 });
             }
-            return new Response(null, { status: 204 });
+            return new Response(JSON.stringify([{ id: "00000000-0000-4000-8000-000000000001" }]), {
+                status: 200,
+                headers: { "content-type": "application/json" }
+            });
         }
 
         throw new Error("Unexpected test request");

@@ -333,6 +333,10 @@ function registerSessionRoutes(app) {
                 }
                 if (offset > 100000) throw new Error("Session key limit exceeded.");
             }
+            const leaseStillValid = await authorizeSession(req, true);
+            if (!leaseStillValid) {
+                return res.status(409).json({ status: false, error: "The WhatsApp session runtime lease expired during restoration." });
+            }
             console.log("[SPIDER-API] Session restore completed. Request:", requestId, "keys:", rows.length, "durationMs:", Date.now() - startedAt);
             return res.json({ status: true, creds, keys: rows });
         } catch (error) {
@@ -380,12 +384,19 @@ function registerSessionRoutes(app) {
             }
             JSON.parse(req.body.creds);
             const encrypted = encrypt(req.body.creds, session.id + ":creds");
-            const query = new URLSearchParams({ id: "eq." + session.id, session_code: "eq." + session.session_code });
-            await supabase("whatsapp_sessions?" + query.toString(), {
+            const query = new URLSearchParams({
+                id: "eq." + session.id,
+                session_code: "eq." + session.session_code,
+                runtime_lease_owner: "eq." + session.runtime_lease_owner
+            });
+            const updated = await supabase("whatsapp_sessions?" + query.toString(), {
                 method: "PATCH",
                 body: { encrypted_creds: encrypted, updated_at: new Date().toISOString() },
-                headers: { Prefer: "return=minimal" }
+                headers: { Prefer: "return=representation" }
             });
+            if (!Array.isArray(updated) || updated.length !== 1) {
+                return res.status(409).json({ status: false, error: "This SPIDER-MD instance no longer owns the WhatsApp session lease." });
+            }
             return res.json({ status: true });
         } catch (error) {
             console.error("[SPIDER-API] Session credential save failed:", error.message);
@@ -437,6 +448,7 @@ function registerSessionRoutes(app) {
                 method: "POST",
                 body: {
                     p_session_id: session.id,
+                    p_runtime_lease_owner: session.runtime_lease_owner,
                     p_upserts: encryptedUpserts,
                     p_deletes: deletes.map(item => ({
                         key_type: item.type,
