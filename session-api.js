@@ -273,65 +273,37 @@ function registerSessionRoutes(app) {
             console.log("[SPIDER-API] Session restore authorized; decrypting credentials. Request:", requestId);
             const creds = JSON.parse(decrypt(session.encrypted_creds, session.id + ":creds"));
             const rows = [];
-            const firstQuery = new URLSearchParams({
-                select: "key_type,key_id,encrypted_value",
-                session_id: "eq." + session.id,
-                order: "key_type.asc,key_id.asc",
-                limit: "1000",
-                offset: "0"
-            });
-            console.log("[SPIDER-API] Session restore: loading first key page. Request:", requestId);
-            const firstPage = await supabase("whatsapp_session_keys?" + firstQuery.toString(), {
-                headers: { Prefer: "count=exact" },
-                includeHeaders: true
-            });
-            if (!firstPage || !Array.isArray(firstPage.data)) throw new Error("Invalid session-key response.");
-            const totalKeys = Number(String(firstPage.headers?.get("content-range") || "").split("/").pop());
             const appendPage = page => {
                 for (const row of page) {
                     const value = JSON.parse(decrypt(row.encrypted_value, session.id + ":key:" + row.key_type + ":" + row.key_id));
                     rows.push({ type: row.key_type, id: row.key_id, value });
                 }
             };
-            appendPage(firstPage.data);
-            if (Number.isSafeInteger(totalKeys) && totalKeys >= firstPage.data.length) {
-                if (totalKeys > 100000) throw new Error("Session key limit exceeded.");
-                const offsets = [];
-                for (let offset = 1000; offset < totalKeys; offset += 1000) offsets.push(offset);
-                const concurrency = 8;
-                for (let index = 0; index < offsets.length; index += concurrency) {
-                    const pages = await Promise.all(offsets.slice(index, index + concurrency).map(offset => {
-                        const query = new URLSearchParams({
-                            select: "key_type,key_id,encrypted_value",
-                            session_id: "eq." + session.id,
-                            order: "key_type.asc,key_id.asc",
-                            limit: "1000",
-                            offset: String(offset)
-                        });
-                        return supabase("whatsapp_session_keys?" + query.toString());
-                    }));
-                    for (const page of pages) {
-                        if (!Array.isArray(page)) throw new Error("Invalid session-key response.");
-                        appendPage(page);
-                    }
+            let cursor = null;
+            let pageNumber = 0;
+            while (true) {
+                const query = new URLSearchParams({
+                    select: "key_type,key_id,encrypted_value",
+                    session_id: "eq." + session.id,
+                    order: "key_type.asc,key_id.asc",
+                    limit: "1000"
+                });
+                if (cursor) {
+                    query.set(
+                        "or",
+                        "(key_type.gt." + cursor.type +
+                        ",and(key_type.eq." + cursor.type + ",key_id.gt." + cursor.id + "))"
+                    );
                 }
-            } else {
-                let offset = firstPage.data.length;
-                while (firstPage.data.length === 1000 && offset <= 100000) {
-                    const query = new URLSearchParams({
-                        select: "key_type,key_id,encrypted_value",
-                        session_id: "eq." + session.id,
-                        order: "key_type.asc,key_id.asc",
-                        limit: "1000",
-                        offset: String(offset)
-                    });
-                    const page = await supabase("whatsapp_session_keys?" + query.toString());
-                    if (!Array.isArray(page)) throw new Error("Invalid session-key response.");
-                    appendPage(page);
-                    if (page.length < 1000) break;
-                    offset += page.length;
-                }
-                if (offset > 100000) throw new Error("Session key limit exceeded.");
+                console.log("[SPIDER-API] Session restore: loading keyset page. Request:", requestId, "page:", pageNumber);
+                const page = await supabase("whatsapp_session_keys?" + query.toString());
+                if (!Array.isArray(page)) throw new Error("Invalid session-key response.");
+                appendPage(page);
+                if (rows.length > 100000) throw new Error("Session key limit exceeded.");
+                if (page.length < 1000) break;
+                const last = page[page.length - 1];
+                cursor = { type: last.key_type, id: last.key_id };
+                pageNumber++;
             }
             const leaseStillValid = await authorizeSession(req, true);
             if (!leaseStillValid) {
