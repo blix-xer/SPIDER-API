@@ -121,17 +121,23 @@ async function supabase(resource, options = {}) {
         }
 
         const responseText = await response.text();
-        return responseText ? JSON.parse(responseText) : null;
+        const data = responseText ? JSON.parse(responseText) : null;
+        return options.includeHeaders
+            ? { data, headers: response.headers }
+            : data;
     }
 
     throw new Error("Session database request could not be completed.");
 }
 
-async function authorizeSession(req) {
+async function authorizeSession(req, requireLease = false) {
     const token = String(req.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
     if (!/^Blix-xer:[a-fA-F0-9]{10}$/.test(token)) return null;
+    const fields = requireLease
+        ? "id,session_code,status,session_id_delivered,encrypted_creds,runtime_lease_owner,runtime_lease_expires_at"
+        : "id,session_code,status,session_id_delivered,encrypted_creds";
     const query = new URLSearchParams({
-        select: "id,session_code,status,session_id_delivered,encrypted_creds",
+        select: fields,
         session_code: "eq." + token,
         status: "eq.connected",
         session_id_delivered: "eq.true",
@@ -139,6 +145,16 @@ async function authorizeSession(req) {
     });
     const rows = await supabase("whatsapp_sessions?" + query.toString());
     if (!Array.isArray(rows) || rows.length !== 1 || rows[0].session_code !== token) return null;
+    if (requireLease) {
+        const owner = String(req.get("x-spider-session-lease") || "").trim();
+        const expiresAt = Date.parse(rows[0].runtime_lease_expires_at || "");
+        if (
+            !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(owner) ||
+            rows[0].runtime_lease_owner !== owner ||
+            !Number.isFinite(expiresAt) ||
+            expiresAt <= Date.now()
+        ) return null;
+    }
     return rows[0];
 }
 
@@ -147,6 +163,101 @@ function isSessionApiConfigured() {
 }
 
 function registerSessionRoutes(app) {
+    app.post("/api/session/lease/acquire", sessionRateLimit, async (req, res) => {
+        res.set("Cache-Control", "no-store");
+        try {
+            const session = await authorizeSession(req);
+            if (!session) return res.status(401).json({ status: false, error: "Session ID is invalid or inactive." });
+            const owner = String(req.body?.owner || "").trim();
+            if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(owner)) {
+                return res.status(400).json({ status: false, error: "Invalid runtime lease owner." });
+            }
+            const now = new Date();
+            const expiresAt = new Date(now.getTime() + 90_000).toISOString();
+            const query = new URLSearchParams({
+                id: "eq." + session.id,
+                session_code: "eq." + session.session_code,
+                status: "eq.connected",
+                session_id_delivered: "eq.true",
+                or: "(runtime_lease_owner.eq." + owner +
+                    ",runtime_lease_owner.is.null,runtime_lease_expires_at.is.null,runtime_lease_expires_at.lt." +
+                    now.toISOString() + ")"
+            });
+            const updated = await supabase("whatsapp_sessions?" + query.toString(), {
+                method: "PATCH",
+                body: { runtime_lease_owner: owner, runtime_lease_expires_at: expiresAt, updated_at: now.toISOString() },
+                headers: { Prefer: "return=representation" }
+            });
+            if (!Array.isArray(updated) || updated.length !== 1) {
+                return res.status(409).json({ status: false, error: "This WhatsApp session is already active on another SPIDER-MD instance." });
+            }
+            console.log("[SPIDER-API] Runtime lease acquired for an active WhatsApp session.");
+            return res.json({ status: true, expiresAt });
+        } catch (error) {
+            console.error("[SPIDER-API] Runtime lease acquisition failed:", error.message);
+            return res.status(502).json({ status: false, error: "Could not acquire the WhatsApp session runtime lease." });
+        }
+    });
+
+    app.post("/api/session/lease/renew", sessionRateLimit, async (req, res) => {
+        res.set("Cache-Control", "no-store");
+        try {
+            const session = await authorizeSession(req);
+            if (!session) return res.status(401).json({ status: false, error: "Session ID is invalid or inactive." });
+            const owner = String(req.body?.owner || "").trim();
+            if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(owner)) {
+                return res.status(400).json({ status: false, error: "Invalid runtime lease owner." });
+            }
+            const now = new Date();
+            const expiresAt = new Date(now.getTime() + 90_000).toISOString();
+            const query = new URLSearchParams({
+                id: "eq." + session.id,
+                session_code: "eq." + session.session_code,
+                status: "eq.connected",
+                session_id_delivered: "eq.true",
+                runtime_lease_owner: "eq." + owner
+            });
+            const updated = await supabase("whatsapp_sessions?" + query.toString(), {
+                method: "PATCH",
+                body: { runtime_lease_expires_at: expiresAt, updated_at: now.toISOString() },
+                headers: { Prefer: "return=representation" }
+            });
+            if (!Array.isArray(updated) || updated.length !== 1) {
+                return res.status(409).json({ status: false, error: "This SPIDER-MD instance no longer owns the WhatsApp session lease." });
+            }
+            return res.json({ status: true, expiresAt });
+        } catch (error) {
+            console.error("[SPIDER-API] Runtime lease renewal failed:", error.message);
+            return res.status(502).json({ status: false, error: "Could not renew the WhatsApp session runtime lease." });
+        }
+    });
+
+    app.post("/api/session/lease/release", sessionRateLimit, async (req, res) => {
+        res.set("Cache-Control", "no-store");
+        try {
+            const session = await authorizeSession(req);
+            if (!session) return res.status(401).json({ status: false, error: "Session ID is invalid or inactive." });
+            const owner = String(req.body?.owner || "").trim();
+            if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(owner)) {
+                return res.status(400).json({ status: false, error: "Invalid runtime lease owner." });
+            }
+            const query = new URLSearchParams({
+                id: "eq." + session.id,
+                session_code: "eq." + session.session_code,
+                runtime_lease_owner: "eq." + owner
+            });
+            const updated = await supabase("whatsapp_sessions?" + query.toString(), {
+                method: "PATCH",
+                body: { runtime_lease_owner: null, runtime_lease_expires_at: null, updated_at: new Date().toISOString() },
+                headers: { Prefer: "return=representation" }
+            });
+            return res.json({ status: true, released: Array.isArray(updated) && updated.length === 1 });
+        } catch (error) {
+            console.error("[SPIDER-API] Runtime lease release failed:", error.message);
+            return res.status(502).json({ status: false, error: "Could not release the WhatsApp session runtime lease." });
+        }
+    });
+
     app.post("/api/session/restore", sessionRateLimit, async (req, res) => {
         res.set("Cache-Control", "no-store");
         const startedAt = Date.now();
@@ -154,7 +265,7 @@ function registerSessionRoutes(app) {
         console.log("[SPIDER-API] Session restore request received. Request:", requestId);
         try {
             console.log("[SPIDER-API] Session restore: checking authorization. Request:", requestId);
-            const session = await authorizeSession(req);
+            const session = await authorizeSession(req, true);
             if (!session || !session.encrypted_creds) {
                 console.warn("[SPIDER-API] Session restore rejected: no active delivered session. Request:", requestId);
                 return res.status(401).json({ status: false, error: "Session ID is invalid, not connected, or not yet delivered." });
@@ -162,25 +273,64 @@ function registerSessionRoutes(app) {
             console.log("[SPIDER-API] Session restore authorized; decrypting credentials. Request:", requestId);
             const creds = JSON.parse(decrypt(session.encrypted_creds, session.id + ":creds"));
             const rows = [];
-            let offset = 0;
-            while (true) {
-                const query = new URLSearchParams({
-                    select: "key_type,key_id,encrypted_value",
-                    session_id: "eq." + session.id,
-                    order: "key_type.asc,key_id.asc",
-                    limit: "1000",
-                    offset: String(offset)
-                });
-                console.log("[SPIDER-API] Session restore: loading key page. Request:", requestId, "offset:", offset);
-                const page = await supabase("whatsapp_session_keys?" + query.toString());
-                if (!Array.isArray(page)) throw new Error("Invalid session-key response.");
-                console.log("[SPIDER-API] Session restore: key page loaded. Request:", requestId, "count:", page.length);
+            const firstQuery = new URLSearchParams({
+                select: "key_type,key_id,encrypted_value",
+                session_id: "eq." + session.id,
+                order: "key_type.asc,key_id.asc",
+                limit: "1000",
+                offset: "0"
+            });
+            console.log("[SPIDER-API] Session restore: loading first key page. Request:", requestId);
+            const firstPage = await supabase("whatsapp_session_keys?" + firstQuery.toString(), {
+                headers: { Prefer: "count=exact" },
+                includeHeaders: true
+            });
+            if (!firstPage || !Array.isArray(firstPage.data)) throw new Error("Invalid session-key response.");
+            const totalKeys = Number(String(firstPage.headers?.get("content-range") || "").split("/").pop());
+            const appendPage = page => {
                 for (const row of page) {
                     const value = JSON.parse(decrypt(row.encrypted_value, session.id + ":key:" + row.key_type + ":" + row.key_id));
                     rows.push({ type: row.key_type, id: row.key_id, value });
                 }
-                if (page.length < 1000) break;
-                offset += page.length;
+            };
+            appendPage(firstPage.data);
+            if (Number.isSafeInteger(totalKeys) && totalKeys >= firstPage.data.length) {
+                if (totalKeys > 100000) throw new Error("Session key limit exceeded.");
+                const offsets = [];
+                for (let offset = 1000; offset < totalKeys; offset += 1000) offsets.push(offset);
+                const concurrency = 8;
+                for (let index = 0; index < offsets.length; index += concurrency) {
+                    const pages = await Promise.all(offsets.slice(index, index + concurrency).map(offset => {
+                        const query = new URLSearchParams({
+                            select: "key_type,key_id,encrypted_value",
+                            session_id: "eq." + session.id,
+                            order: "key_type.asc,key_id.asc",
+                            limit: "1000",
+                            offset: String(offset)
+                        });
+                        return supabase("whatsapp_session_keys?" + query.toString());
+                    }));
+                    for (const page of pages) {
+                        if (!Array.isArray(page)) throw new Error("Invalid session-key response.");
+                        appendPage(page);
+                    }
+                }
+            } else {
+                let offset = firstPage.data.length;
+                while (firstPage.data.length === 1000 && offset <= 100000) {
+                    const query = new URLSearchParams({
+                        select: "key_type,key_id,encrypted_value",
+                        session_id: "eq." + session.id,
+                        order: "key_type.asc,key_id.asc",
+                        limit: "1000",
+                        offset: String(offset)
+                    });
+                    const page = await supabase("whatsapp_session_keys?" + query.toString());
+                    if (!Array.isArray(page)) throw new Error("Invalid session-key response.");
+                    appendPage(page);
+                    if (page.length < 1000) break;
+                    offset += page.length;
+                }
                 if (offset > 100000) throw new Error("Session key limit exceeded.");
             }
             console.log("[SPIDER-API] Session restore completed. Request:", requestId, "keys:", rows.length, "durationMs:", Date.now() - startedAt);
@@ -206,7 +356,7 @@ function registerSessionRoutes(app) {
             });
             const updated = await supabase("whatsapp_sessions?" + query.toString(), {
                 method: "PATCH",
-                body: { status: "logged_out", updated_at: new Date().toISOString() },
+                body: { status: "logged_out", runtime_lease_owner: null, runtime_lease_expires_at: null, updated_at: new Date().toISOString() },
                 headers: { Prefer: "return=representation" }
             });
             if (!Array.isArray(updated) || updated.length !== 1) {
@@ -223,7 +373,7 @@ function registerSessionRoutes(app) {
     app.post("/api/session/creds", sessionRateLimit, async (req, res) => {
         res.set("Cache-Control", "no-store");
         try {
-            const session = await authorizeSession(req);
+            const session = await authorizeSession(req, true);
             if (!session) return res.status(401).json({ status: false, error: "Session ID is invalid or inactive." });
             if (typeof req.body?.creds !== "string" || req.body.creds.length > 2_000_000) {
                 return res.status(400).json({ status: false, error: "Invalid credentials payload." });
@@ -246,7 +396,7 @@ function registerSessionRoutes(app) {
     app.post("/api/session/keys", sessionRateLimit, async (req, res) => {
         res.set("Cache-Control", "no-store");
         try {
-            const session = await authorizeSession(req);
+            const session = await authorizeSession(req, true);
             if (!session) return res.status(401).json({ status: false, error: "Session ID is invalid or inactive." });
             const entries = req.body?.entries;
             if (!entries || typeof entries !== "object" || Array.isArray(entries) || Object.keys(entries).length > 1000) {
