@@ -369,15 +369,19 @@ app.get("/api/health", (req, res) => {
 });
 
 // Serve persistent Supabase-backed aliases while preserving each file's original content type.
-app.get(["/:id.mp4", "/uploads/:id.mp4"], async (req, res, next) => {
+app.get(["/:id.:ext", "/uploads/:id.:ext"], async (req, res, next) => {
     const id = String(req.params.id || "");
-    if (!/^[a-f0-9]{12}$/.test(id)) return next();
+    const ext = String(req.params.ext || "").toLowerCase();
+    if (!/^[a-f0-9]{12}$/.test(id) ||
+        !["mp4", "jpg", "jpeg", "png", "webp", "ogg", "mp3", "bin"].includes(ext)) {
+        return next();
+    }
 
     const cfg = getSupabaseStorageConfig();
     if (cfg) {
         try {
             const objectUrl = cfg.base + "/storage/v1/object/" +
-                URL_UPLOAD_BUCKET + "/" + id + ".mp4";
+                URL_UPLOAD_BUCKET + "/" + id + "." + ext;
             const stored = await fetch(objectUrl, {
                 headers: storageHeaders(cfg.key)
             });
