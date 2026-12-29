@@ -445,12 +445,11 @@ app.post(
 
     const id = crypto.randomBytes(6).toString("hex");
     const originalExt = path.extname(req.file.originalname || "").toLowerCase();
-    const safeExt = /^\\.[a-z0-9]{1,8}$/.test(originalExt) &&
+    const safeExt = /^\.[a-z0-9]{1,8}$/.test(originalExt) &&
         !blockedPublicExtensions.has(originalExt) ? originalExt : ".bin";
     const objectPath = id + safeExt;
     const objectUrl = cfg.base + "/storage/v1/object/" +
         URL_UPLOAD_BUCKET + "/" + objectPath;
-
     try {
         const uploaded = await fetch(objectUrl, {
             method: "POST",
@@ -467,10 +466,7 @@ app.post(
             throw new Error("Supabase Storage upload returned HTTP " + uploaded.status + ": " + detail);
         }
 
-        const originalExt = path.extname(req.file.originalname || "").toLowerCase();
-        const safeExt = /^\.[a-z0-9]{1,8}$/.test(originalExt) &&
-            !blockedPublicExtensions.has(originalExt) ? originalExt : ".bin";
-        const url = PUBLIC_BASE_URL + "/" + id + ".mp4";
+        const url = PUBLIC_BASE_URL + "/" + objectPath;
 
         return res.status(201).json({
             status: true,
