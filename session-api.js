@@ -2,7 +2,10 @@ const crypto = require("node:crypto");
 
 const SUPABASE_URL = () => String(process.env.SUPABASE_URL || "").replace(/\/+$/, "");
 const SUPABASE_KEY = () => process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || "";
-const SESSION_API_LIMIT = 120;
+// Rate-limit each linked WhatsApp session independently. Railway/Render
+// instances can share outbound IP addresses, so an IP-wide limit lets one
+// busy user or a different user exhaust the quota for everyone else.
+const SESSION_API_LIMIT = 2400;
 const SESSION_API_WINDOW = 60_000;
 const sessionApiWindows = new Map();
 
@@ -33,18 +36,22 @@ function encrypt(value, context) {
 
 function sessionRateLimit(req, res, next) {
     const now = Date.now();
-    const ip = String(req.ip || req.socket?.remoteAddress || "unknown");
-    let entry = sessionApiWindows.get(ip);
+    const token = String(req.get("authorization") || "").replace(/^Bearer\\s+/i, "").trim();
+    // Never store the bearer Session ID itself as a Map key.
+    const identity = /^Blix-xer:[a-fA-F0-9]{10}$/.test(token)
+        ? "session:" + crypto.createHash("sha256").update(token).digest("hex")
+        : "ip:" + String(req.ip || req.socket?.remoteAddress || "unknown");
+    let entry = sessionApiWindows.get(identity);
     if (!entry || now - entry.startedAt >= SESSION_API_WINDOW) {
         entry = { startedAt: now, count: 0 };
-        sessionApiWindows.set(ip, entry);
+        sessionApiWindows.set(identity, entry);
     }
     if (entry.count >= SESSION_API_LIMIT) {
         res.setHeader("Retry-After", "60");
-        return res.status(429).json({ status: false, error: "Session API rate limit reached." });
+        return res.status(429).json({ status: false, error: "Session API rate limit reached for this WhatsApp session." });
     }
     entry.count++;
-    if (sessionApiWindows.size > 5000) {
+    if (sessionApiWindows.size > 10000) {
         for (const [key, value] of sessionApiWindows) {
             if (now - value.startedAt >= SESSION_API_WINDOW) sessionApiWindows.delete(key);
         }
@@ -320,29 +327,31 @@ function registerSessionRoutes(app) {
     app.post("/api/session/logout", sessionRateLimit, async (req, res) => {
         res.set("Cache-Control", "no-store");
         try {
-            // Only a valid, delivered Session ID may report its own WhatsApp logout.
+            // Only a valid, delivered Session ID may revoke its own session.
             const session = await authorizeSession(req);
             if (!session) return res.status(401).json({ status: false, error: "Session ID is invalid or inactive." });
 
+            // The foreign keys from session keys and pairing deliveries cascade.
+            // Delete the parent record so encrypted credentials, Signal keys,
+            // runtime lease data and handoff history are removed together.
             const query = new URLSearchParams({
                 id: "eq." + session.id,
                 session_code: "eq." + session.session_code,
                 status: "eq.connected",
                 session_id_delivered: "eq.true"
             });
-            const updated = await supabase("whatsapp_sessions?" + query.toString(), {
-                method: "PATCH",
-                body: { status: "logged_out", runtime_lease_owner: null, runtime_lease_expires_at: null, updated_at: new Date().toISOString() },
+            const deleted = await supabase("whatsapp_sessions?" + query.toString(), {
+                method: "DELETE",
                 headers: { Prefer: "return=representation" }
             });
-            if (!Array.isArray(updated) || updated.length !== 1) {
-                return res.status(409).json({ status: false, error: "Session status was not changed." });
+            if (!Array.isArray(deleted) || deleted.length !== 1) {
+                return res.status(409).json({ status: false, error: "Session could not be permanently revoked." });
             }
-            console.log("[SPIDER-API] Confirmed WhatsApp logout recorded for a session.");
-            return res.json({ status: true });
+            console.log("[SPIDER-API] Confirmed WhatsApp logout; encrypted session data deleted.");
+            return res.json({ status: true, deleted: true });
         } catch (error) {
-            console.error("[SPIDER-API] Session logout status update failed:", error.message);
-            return res.status(502).json({ status: false, error: "Could not update the session logout status." });
+            console.error("[SPIDER-API] Session logout deletion failed:", error.message);
+            return res.status(502).json({ status: false, error: "Could not permanently delete the logged-out session." });
         }
     });
 
