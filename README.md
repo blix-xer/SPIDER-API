@@ -19,6 +19,7 @@ Never copy these values into SPIDER-MD forks or commit them to GitHub. SPIDER-MD
 These endpoints do not require an API key. They have per-IP rate limits and global concurrency limits:
 
 - `GET /api/public/youtube/video?url=YOUTUBE_URL` — download a single YouTube video for the Spotify video option.
+- `POST /api/public/media/mp3` — convert uploaded audio/video to MP3 with SPIDER-MD cover art. Multipart field: `media`; maximum upload size 50 MB and maximum media duration 30 minutes.
 - `POST /api/public/url/upload` — upload supported media to the existing Supabase Storage bucket and return a shareable URL. Multipart field: `media`.
 - `GET /api/public/github/compare?repo=owner/repo&base=COMMIT_SHA&head=BRANCH` — return the latest commit and commit list for the owner-only `.update` command. Responses are cached briefly.
 
@@ -30,4 +31,4 @@ The existing Render service uses the repository's Dockerfile and automatically d
 
 ## Limits
 
-Public YouTube video requests are limited to 6 per IP per 10 minutes and 2 concurrent downloads. Public URL uploads are limited to 8 per IP per hour and 2 concurrent uploads. GitHub comparisons are limited to 90 per IP per minute and cached for 60 seconds. Limits are process-local and reset when the service restarts.
+Public YouTube video requests and public MP3 conversions are each limited to 6 per IP per 10 minutes and 2 concurrent operations. Public URL uploads are limited to 8 per IP per hour and 2 concurrent uploads. GitHub comparisons are limited to 90 per IP per minute and cached for 60 seconds. Limits are process-local and reset when the service restarts.
