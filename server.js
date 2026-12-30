@@ -16,7 +16,7 @@ registerSessionRoutes(app);
 
 const PORT = process.env.PORT || 3000;
 const API_KEY = process.env.API_KEY;
-const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || "https://spider-api-0ytw.onrender.com").replace(/\/+$/, "");
+const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || "https://spider-api-6414.onrender.com").replace(/\/+$/, "");
 const MAX_FILE_SIZE = 50 * 1024 * 1024;
 const MAX_IMAGE_DIMENSION = 8192;
 
@@ -203,6 +203,11 @@ function createPublicRateLimiter({ limit, windowMs, maxConcurrent }) {
 }
 
 const publicYoutubeLimit = createPublicRateLimiter({
+    limit: 6,
+    windowMs: 10 * 60 * 1000,
+    maxConcurrent: 2
+});
+const publicMp3Limit = createPublicRateLimiter({
     limit: 6,
     windowMs: 10 * 60 * 1000,
     maxConcurrent: 2
@@ -913,8 +918,20 @@ app.post(
 );
 
 
- // SPIDER-MD MP3 converter
-app.post("/api/media/mp3", authenticate, upload.single("media"), async (req, res) => {
+ // SPIDER-MD MP3 converter. Keep the legacy route authenticated; expose a
+// narrowly rate-limited public route so bot deployers need no shared API key.
+const mp3Access = (req, res, next) => {
+    if (req.path === "/api/media/mp3") {
+        return authenticate(req, res, next);
+    }
+    return publicMp3Limit(req, res, next);
+};
+
+app.post(
+    ["/api/media/mp3", "/api/public/media/mp3"],
+    mp3Access,
+    upload.single("media"),
+    async (req, res) => {
     if (!req.file) {
         return res.status(400).json({ status: false, error: "No audio or video uploaded." });
     }
@@ -922,6 +939,7 @@ app.post("/api/media/mp3", authenticate, upload.single("media"), async (req, res
     const inputPath = req.file.path;
     const coverPath = path.join(__dirname, "assets", "spider-cover.jpg");
     const outputPath = path.join(outputDir, crypto.randomUUID() + ".mp3");
+    const startedAt = Date.now();
 
     try {
         if (!fs.existsSync(coverPath)) {
@@ -931,6 +949,19 @@ app.post("/api/media/mp3", authenticate, upload.single("media"), async (req, res
         const info = await getMediaInfo(inputPath);
         if (!info.streams.some(stream => stream.type === "audio")) {
             throw new Error("This file does not contain an audio stream.");
+        }
+        if (
+            req.path === "/api/public/media/mp3" &&
+            info.duration > 30 * 60
+        ) {
+            throw new Error("Public MP3 conversion is limited to media up to 30 minutes.");
+        }
+
+        if (req.path === "/api/public/media/mp3") {
+            console.info("[SPIDER-API] Public MP3 conversion started.", {
+                inputBytes: req.file.size,
+                durationSeconds: Math.round(info.duration)
+            });
         }
 
         await runProcess("ffmpeg", [
@@ -950,6 +981,13 @@ app.post("/api/media/mp3", authenticate, upload.single("media"), async (req, res
             "-metadata:s:v", "comment=Cover (front)",
             "-y", outputPath
         ]);
+
+        if (req.path === "/api/public/media/mp3") {
+            console.info("[SPIDER-API] Public MP3 conversion completed.", {
+                durationMs: Date.now() - startedAt,
+                inputBytes: req.file.size
+            });
+        }
 
         res.download(outputPath, "SPIDER-MD-BLIX-XER.mp3", async error => {
             await removeFile(inputPath);
