@@ -20,6 +20,7 @@ These endpoints do not require an API key. They have per-IP rate limits and glob
 
 - `GET /api/public/youtube/video?url=YOUTUBE_URL` — download a single YouTube video for the Spotify video option.
 - `POST /api/public/media/mp3` — convert uploaded audio/video to MP3 with SPIDER-MD cover art. Multipart field: `media`; maximum upload size 50 MB and maximum media duration 30 minutes.
+- `POST /api/public/audio/enhance` — enhance an uploaded audio file with noise reduction, tonal filtering, loudness balancing and peak limiting. Multipart field: `media`; maximum upload size 50 MB and maximum audio duration 30 minutes.
 - `POST /api/public/url/upload` — upload supported media to the existing Supabase Storage bucket and return a shareable URL. Multipart field: `media`.
 - `GET /api/public/github/compare?repo=owner/repo&base=COMMIT_SHA&head=BRANCH` — return the latest commit and commit list for the owner-only `.update` command. Responses are cached briefly.
 
