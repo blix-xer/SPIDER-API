@@ -1012,11 +1012,12 @@ app.post(
 // endpoint so bot deployments do not need a shared API key.
 // Public audio effects for SPIDER-MD external audio-tools plugin.
 const AUDIO_EFFECT_FILTERS = {
-    bass: "equalizer=f=100:t=q:w=1:g=8",
+    bass: "bass=g=11:f=90:w=0.8,volume=1.15,alimiter=limit=0.95",
     slow: "asetrate=44100*0.8,aresample=44100",
+    slowmo: "asetrate=44100*0.8,aresample=44100",
     blown: "acrusher=bits=8:mode=log:aa=1",
     deep: "asetrate=44100*0.85,aresample=44100",
-    volume: "loudnorm=I=-16:TP=-1.5:LRA=11",
+    volume: "volume=1.8,alimiter=limit=0.95",
     fast: "atempo=1.25",
     fat: "extrastereo=m=2.0",
     nightcore: "asetrate=44100*1.25,aresample=44100",
