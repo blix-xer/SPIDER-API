@@ -1012,14 +1012,16 @@ app.post(
 // endpoint so bot deployments do not need a shared API key.
 // Public audio effects for SPIDER-MD external audio-tools plugin.
 const AUDIO_EFFECT_FILTERS = {
-    bass: "bass=g=11:f=90:w=0.8,volume=1.15,alimiter=limit=0.95",
+    // Strong low-frequency boost with headroom protection.
+    bass: "bass=g=15:f=90:w=0.8,volume=1.25,alimiter=limit=0.97",
     slow: "asetrate=44100*0.8,aresample=44100",
     slowmo: "asetrate=44100*0.8,aresample=44100",
     blown: "acrusher=bits=8:mode=log:aa=1",
     deep: "asetrate=44100*0.85,aresample=44100",
-    volume: "volume=1.8,alimiter=limit=0.95",
+    // Louder output with compression and a final peak limiter.
+    volume: "volume=2.2,acompressor=threshold=-18dB:ratio=3:attack=10:release=120,alimiter=limit=0.97",
     fast: "atempo=1.25",
-    fat: "extrastereo=m=2.0",
+    fat: "bass=g=9:f=110:w=0.9,extrastereo=m=1.5,alimiter=limit=0.97",
     nightcore: "asetrate=44100*1.25,aresample=44100",
     reverse: "areverse",
     squirrel: "asetrate=44100*1.5,aresample=44100",
@@ -1136,7 +1138,7 @@ app.post(
                 "-i", inputPath,
                 "-map", "0:a:0",
                 "-vn",
-                "-af", "highpass=f=70,lowpass=f=16000,afftdn=nf=-25,dynaudnorm=f=150:g=12,alimiter=limit=0.95",
+                "-af", "highpass=f=45,lowpass=f=18000,afftdn=nf=-25,acompressor=threshold=-20dB:ratio=2.5:attack=20:release=250,dynaudnorm=f=150:g=10:p=0.9,alimiter=limit=0.97",
                 "-c:a", "libmp3lame",
                 "-b:a", "192k",
                 "-ar", "44100",
