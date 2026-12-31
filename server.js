@@ -212,6 +212,11 @@ const publicMp3Limit = createPublicRateLimiter({
     windowMs: 10 * 60 * 1000,
     maxConcurrent: 2
 });
+const publicAudioEnhanceLimit = createPublicRateLimiter({
+    limit: 6,
+    windowMs: 10 * 60 * 1000,
+    maxConcurrent: 2
+});
 const publicUrlUploadLimit = createPublicRateLimiter({
     limit: 8,
     windowMs: 60 * 60 * 1000,
@@ -1002,6 +1007,67 @@ app.post(
         }
     }
 });
+
+// Public audio enhancement for SPIDER-MD forks. Uses a narrow, rate-limited
+// endpoint so bot deployments do not need a shared API key.
+app.post(
+    "/api/public/audio/enhance",
+    publicAudioEnhanceLimit,
+    upload.single("media"),
+    async (req, res) => {
+        if (!req.file) {
+            return res.status(400).json({ status: false, error: "Upload an audio file using the media field." });
+        }
+
+        const inputPath = req.file.path;
+        const outputPath = path.join(outputDir, crypto.randomUUID() + ".mp3");
+        const startedAt = Date.now();
+
+        try {
+            if (!req.file.mimetype.startsWith("audio/")) {
+                throw new Error("Please reply to an audio message. Video and other files are not supported.");
+            }
+
+            const info = await getMediaInfo(inputPath);
+            if (!info.streams.some(stream => stream.type === "audio")) {
+                throw new Error("This file does not contain an audio stream.");
+            }
+            if (info.duration > 30 * 60) {
+                throw new Error("Audio enhancement is limited to files up to 30 minutes.");
+            }
+
+            await runProcess("ffmpeg", [
+                "-i", inputPath,
+                "-map", "0:a:0",
+                "-vn",
+                "-af", "highpass=f=70,lowpass=f=16000,afftdn=nf=-25,dynaudnorm=f=150:g=12,alimiter=limit=0.95",
+                "-c:a", "libmp3lame",
+                "-b:a", "192k",
+                "-ar", "44100",
+                "-y", outputPath
+            ]);
+
+            console.info("[SPIDER-API] Public audio enhancement completed.", {
+                durationMs: Date.now() - startedAt,
+                inputBytes: req.file.size,
+                durationSeconds: Math.round(info.duration)
+            });
+
+            res.download(outputPath, "SPIDER-MD-AE.mp3", async error => {
+                await removeFile(inputPath);
+                await removeFile(outputPath);
+                if (error) console.error("[SPIDER-API] Audio enhancement send error:", error.message);
+            });
+        } catch (error) {
+            await removeFile(inputPath);
+            await removeFile(outputPath);
+            console.error("[SPIDER-API] Audio enhancement failed:", error.message);
+            if (!res.headersSent) {
+                res.status(400).json({ status: false, error: error.message || "Audio enhancement failed." });
+            }
+        }
+    }
+);
 
 // YouTube video endpoint (authorized videos only)
 app.get("/api/youtube/video", authenticate, youtubeVideo);
