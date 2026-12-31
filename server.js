@@ -1010,6 +1010,101 @@ app.post(
 
 // Public audio enhancement for SPIDER-MD forks. Uses a narrow, rate-limited
 // endpoint so bot deployments do not need a shared API key.
+// Public audio effects for SPIDER-MD external audio-tools plugin.
+const AUDIO_EFFECT_FILTERS = {
+    bass: "equalizer=f=100:t=q:w=1:g=8",
+    slow: "asetrate=44100*0.8,aresample=44100",
+    blown: "acrusher=bits=8:mode=log:aa=1",
+    deep: "asetrate=44100*0.85,aresample=44100",
+    volume: "loudnorm=I=-16:TP=-1.5:LRA=11",
+    fast: "atempo=1.25",
+    fat: "extrastereo=m=2.0",
+    nightcore: "asetrate=44100*1.25,aresample=44100",
+    reverse: "areverse",
+    squirrel: "asetrate=44100*1.5,aresample=44100",
+    echo: "aecho=0.8:0.9:1000:0.3",
+    whisper: "highpass=f=200,lowpass=f=5000,acompressor=threshold=-24dB:ratio=3:attack=5:release=50,volume=0.7",
+    tremolo: "tremolo=f=5:d=0.7",
+    pitch: "asetrate=44100*1.1,aresample=44100",
+    underwater: "highpass=f=100,lowpass=f=450,aecho=0.8:0.88:60:0.4",
+    distort: "acrusher=bits=6:mix=0.7",
+    reverb: "aecho=0.8:0.88:60|120|180:0.4|0.3|0.2",
+    robot: "tremolo=f=35:d=0.8,aecho=0.8:0.88:20:0.5",
+    chipmunk: "asetrate=44100*1.5,aresample=44100"
+};
+
+app.post(
+    "/api/public/audio/effect",
+    publicAudioEnhanceLimit,
+    upload.single("media"),
+    async (req, res) => {
+        if (!req.file) {
+            return res.status(400).json({ status: false, error: "Upload an audio file using the media field." });
+        }
+
+        const inputPath = req.file.path;
+        const outputPath = path.join(outputDir, crypto.randomUUID() + ".mp3");
+        const startedAt = Date.now();
+        const effect = String(req.body?.effect || "").trim().toLowerCase();
+
+        try {
+            if (!req.file.mimetype.startsWith("audio/")) {
+                throw new Error("Please reply to an audio message. Video and other files are not supported.");
+            }
+
+            if (!Object.hasOwn(AUDIO_EFFECT_FILTERS, effect)) {
+                throw new Error("Unsupported audio effect.");
+            }
+
+            const info = await getMediaInfo(inputPath);
+            if (!info.streams.some(stream => stream.type === "audio")) {
+                throw new Error("This file does not contain an audio stream.");
+            }
+            if (info.duration > 30 * 60) {
+                throw new Error("Audio effects are limited to files up to 30 minutes.");
+            }
+
+            const filter = AUDIO_EFFECT_FILTERS[effect];
+            const filters = effect === "ae"
+                ? "highpass=f=70,lowpass=f=16000,afftdn=nf=-25,dynaudnorm=f=150:g=12,alimiter=limit=0.95"
+                : filter;
+
+            await runProcess("ffmpeg", [
+                "-i", inputPath,
+                "-map", "0:a:0",
+                "-vn",
+                "-af", filters,
+                "-c:a", "libmp3lame",
+                "-b:a", "192k",
+                "-ar", "44100",
+                "-y", outputPath
+            ]);
+
+            console.info("[SPIDER-API] Public audio effect completed.", {
+                effect,
+                durationMs: Date.now() - startedAt,
+                inputBytes: req.file.size,
+                durationSeconds: Math.round(info.duration)
+            });
+
+            res.download(outputPath, `SPIDER-MD-${effect.toUpperCase()}.mp3`, async error => {
+                await removeFile(inputPath);
+                await removeFile(outputPath);
+                if (error) console.error("[SPIDER-API] Audio effect send error:", error.message);
+            });
+        } catch (error) {
+            await removeFile(inputPath);
+            await removeFile(outputPath);
+            console.error("[SPIDER-API] Public audio effect failed:", error.message);
+            if (!res.headersSent) {
+                res.status(400).json({ status: false, error: error.message || "Audio effect failed." });
+            }
+        }
+    }
+);
+
+// Public audio enhancement for SPIDER-MD forks. Uses a narrow, rate-limited
+// endpoint so bot deployments do not need a shared API key.
 app.post(
     "/api/public/audio/enhance",
     publicAudioEnhanceLimit,
