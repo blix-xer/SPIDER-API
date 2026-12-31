@@ -33,3 +33,11 @@ The existing Render service uses the repository's Dockerfile and automatically d
 ## Limits
 
 Public YouTube video requests and public MP3 conversions are each limited to 6 per IP per 10 minutes and 2 concurrent operations. Public URL uploads are limited to 8 per IP per hour and 2 concurrent uploads. GitHub comparisons are limited to 90 per IP per minute and cached for 60 seconds. Limits are process-local and reset when the service restarts.
+
+### Public audio effects
+
+`POST /api/public/audio/effect` accepts multipart form data with:
+- `media`: an audio file
+- `effect`: one of `bass`, `slow`, `blown`, `deep`, `volume`, `fast`, `fat`, `nightcore`, `reverse`, `squirrel`, `echo`, `whisper`, `tremolo`, `pitch`, `underwater`, `distort`, `reverb`, `robot`, or `chipmunk`
+
+The endpoint is public and rate-limited, accepts audio uploads up to the shared upload limit, and returns an MP3. The separate `POST /api/public/audio/enhance` endpoint remains available for noise reduction and loudness balancing.
